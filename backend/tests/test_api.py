@@ -1237,3 +1237,70 @@ def test_project_api_rejects_duplicate_keys_and_non_admin_writes(tmp_path) -> No
 
     denied_archive = client.delete(f"/api/projects/{first.json()['id']}")
     assert denied_archive.status_code == 403
+
+
+def test_requirement_api_lifecycle_and_tenant_isolation(tmp_path) -> None:
+    app = create_app(make_settings(tmp_path))
+    first = authenticated_client(app)
+    second = authenticated_client(app)
+    project_response = first.post(
+        "/api/projects", json={"name": "Payments", "project_key": "PAY"}
+    )
+    assert project_response.status_code == 201
+    project_id = project_response.json()["id"]
+
+    created = first.post(
+        f"/api/projects/{project_id}/requirements",
+        json={
+            "title": "Successful payment",
+            "description": "A valid payment is accepted.",
+            "priority": "high",
+            "source": "PAY-101",
+        },
+    )
+    assert created.status_code == 201
+    requirement = created.json()
+    requirement_id = requirement["id"]
+    assert requirement["requirement_key"] == "PAY-REQ-0001"
+    assert requirement["status"] == "draft"
+
+    listed = first.get(f"/api/projects/{project_id}/requirements")
+    assert listed.status_code == 200
+    assert len(listed.json()) == 1
+
+    updated = first.patch(
+        f"/api/projects/{project_id}/requirements/{requirement_id}",
+        json={"priority": "critical", "status": "approved"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["priority"] == "critical"
+    assert updated.json()["status"] == "approved"
+
+    assert first.get(
+        f"/api/projects/{project_id}/requirements/{requirement_id}"
+    ).status_code == 200
+    assert second.get(
+        f"/api/projects/{project_id}/requirements/{requirement_id}"
+    ).status_code == 404
+    assert second.get(
+        f"/api/projects/{project_id}/requirements"
+    ).status_code == 404
+    invalid = first.post(
+        f"/api/projects/{project_id}/requirements",
+        json={"title": "Invalid priority", "priority": "urgent"},
+    )
+    assert invalid.status_code == 422
+
+
+def test_requirement_api_rejects_writes_to_archived_projects(tmp_path) -> None:
+    client = authenticated_client(create_app(make_settings(tmp_path)))
+    project = client.post(
+        "/api/projects", json={"name": "Archived project", "project_key": "ARCH"}
+    ).json()
+    project_id = project["id"]
+    assert client.delete(f"/api/projects/{project_id}").status_code == 204
+    response = client.post(
+        f"/api/projects/{project_id}/requirements",
+        json={"title": "Cannot be created"},
+    )
+    assert response.status_code == 404

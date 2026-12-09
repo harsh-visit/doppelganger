@@ -14,7 +14,7 @@ from app.instrumentation import (
 )
 from app.schemas import ConversationResponse, MessageResponse
 
-_SCHEMA_VERSION = 5
+_SCHEMA_VERSION = 6
 _REQUEST_OUTCOMES = tuple(outcome.value for outcome in RequestOutcome)
 _ATTEMPT_OUTCOMES = (
     AttemptOutcome.SUCCEEDED.value,
@@ -112,6 +112,9 @@ class Database:
                 version = 4
             if version < 5:
                 self._migrate_to_version_five(connection)
+                version = 5
+            if version < 6:
+                self._migrate_to_version_six(connection)
             connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             connection.commit()
         except BaseException:
@@ -460,6 +463,40 @@ class Database:
         connection.execute(
             "CREATE INDEX projects_tenant_status_updated_idx "
             "ON projects(tenant_id, status, updated_at)"
+        )
+
+    @staticmethod
+    def _migrate_to_version_six(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """
+            CREATE TABLE requirements (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+                requirement_number INTEGER NOT NULL CHECK (requirement_number >= 1),
+                requirement_key TEXT NOT NULL COLLATE NOCASE,
+                title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 160),
+                description TEXT NOT NULL DEFAULT '',
+                priority TEXT NOT NULL DEFAULT 'medium'
+                    CHECK (priority IN ('low', 'medium', 'high', 'critical')),
+                status TEXT NOT NULL DEFAULT 'draft'
+                    CHECK (status IN ('draft', 'approved', 'deprecated')),
+                source TEXT NOT NULL DEFAULT 'manual',
+                created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (project_id, requirement_number),
+                UNIQUE (project_id, requirement_key)
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX requirements_project_status_updated_idx "
+            "ON requirements(project_id, status, updated_at)"
+        )
+        connection.execute(
+            "CREATE INDEX requirements_tenant_project_idx "
+            "ON requirements(tenant_id, project_id)"
         )
 
     def create_user(
@@ -1138,6 +1175,128 @@ class Database:
                 (now, str(project_id), str(tenant_id)),
             )
             return cursor.rowcount == 1
+
+    def create_requirement(
+        self, requirement_id: UUID, project_id: UUID, tenant_id: UUID,
+        title: str, description: str, priority: str, source: str,
+        created_by_user_id: UUID, now: str,
+    ) -> sqlite3.Row:
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            project = connection.execute(
+                "SELECT project_key FROM projects "
+                "WHERE id = ? AND tenant_id = ? AND status = 'active'",
+                (str(project_id), str(tenant_id)),
+            ).fetchone()
+            if project is None:
+                raise LookupError("Active project not found.")
+            membership = connection.execute(
+                "SELECT 1 FROM tenant_memberships WHERE tenant_id = ? AND user_id = ?",
+                (str(tenant_id), str(created_by_user_id)),
+            ).fetchone()
+            if membership is None:
+                raise LookupError("Requirement creator is not a member of this organization.")
+            number = connection.execute(
+                "SELECT COALESCE(MAX(requirement_number), 0) + 1 "
+                "FROM requirements WHERE project_id = ?",
+                (str(project_id),),
+            ).fetchone()[0]
+            key = f"{project['project_key']}-REQ-{number:04d}"
+            connection.execute(
+                """
+                INSERT INTO requirements (
+                    id, project_id, tenant_id, requirement_number, requirement_key,
+                    title, description, priority, source, created_by_user_id,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(requirement_id), str(project_id), str(tenant_id), number,
+                    key, title.strip(), description, priority, source.strip(),
+                    str(created_by_user_id), now, now,
+                ),
+            )
+            row = connection.execute(
+                """
+                SELECT requirements.*, projects.project_key
+                FROM requirements JOIN projects ON projects.id = requirements.project_id
+                WHERE requirements.id = ? AND requirements.tenant_id = ?
+                """,
+                (str(requirement_id), str(tenant_id)),
+            ).fetchone()
+            connection.commit()
+            assert row is not None
+            return row
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def list_requirements(self, project_id: UUID, tenant_id: UUID) -> list[sqlite3.Row]:
+        with self._connection() as connection:
+            return connection.execute(
+                """
+                SELECT requirements.*, projects.project_key
+                FROM requirements JOIN projects ON projects.id = requirements.project_id
+                WHERE requirements.project_id = ? AND requirements.tenant_id = ?
+                    AND projects.tenant_id = ? AND projects.status = 'active'
+                ORDER BY requirements.requirement_number
+                """,
+                (str(project_id), str(tenant_id), str(tenant_id)),
+            ).fetchall()
+
+    def get_requirement(
+        self, requirement_id: UUID, project_id: UUID, tenant_id: UUID
+    ) -> sqlite3.Row | None:
+        with self._connection() as connection:
+            return connection.execute(
+                """
+                SELECT requirements.*, projects.project_key
+                FROM requirements JOIN projects ON projects.id = requirements.project_id
+                WHERE requirements.id = ? AND requirements.project_id = ?
+                    AND requirements.tenant_id = ? AND projects.tenant_id = ?
+                    AND projects.status = 'active'
+                """,
+                (str(requirement_id), str(project_id), str(tenant_id), str(tenant_id)),
+            ).fetchone()
+
+    def update_requirement(
+        self, requirement_id: UUID, project_id: UUID, tenant_id: UUID, *,
+        title: str, description: str, priority: str, status: str,
+        source: str, now: str,
+    ) -> sqlite3.Row | None:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE requirements
+                SET title = ?, description = ?, priority = ?, status = ?,
+                    source = ?, updated_at = ?
+                WHERE id = ? AND project_id = ? AND tenant_id = ?
+                    AND EXISTS (
+                        SELECT 1 FROM projects
+                        WHERE projects.id = requirements.project_id
+                            AND projects.tenant_id = requirements.tenant_id
+                            AND projects.status = 'active'
+                    )
+                """,
+                (
+                    title.strip(), description, priority, status, source.strip(),
+                    now, str(requirement_id), str(project_id), str(tenant_id),
+                ),
+            )
+            if cursor.rowcount == 0:
+                return None
+            return connection.execute(
+                """
+                SELECT requirements.*, projects.project_key
+                FROM requirements JOIN projects ON projects.id = requirements.project_id
+                WHERE requirements.id = ? AND requirements.project_id = ?
+                    AND requirements.tenant_id = ?
+                """,
+                (str(requirement_id), str(project_id), str(tenant_id)),
+            ).fetchone()
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:

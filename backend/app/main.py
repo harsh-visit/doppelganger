@@ -93,6 +93,9 @@ from app.schemas import (
     ProjectResponse,
     CreateProjectRequest,
     UpdateProjectRequest,
+    RequirementResponse,
+    CreateRequirementRequest,
+    UpdateRequirementRequest,
     RegisterRequest,
     UpdateUserSettingsRequest,
     UserSettingsResponse,
@@ -654,6 +657,84 @@ def create_app(
         if not archived:
             raise HTTPException(status_code=404, detail="Project not found.")
         return Response(status_code=204)
+
+    @application.get(
+        "/api/projects/{project_id}/requirements",
+        response_model=list[RequirementResponse],
+    )
+    async def list_requirements(
+        project_id: UUID,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+    ) -> list[RequirementResponse]:
+        project = database.get_project(project_id, principal.tenant_id)
+        if project is None or project["status"] != "active":
+            raise HTTPException(status_code=404, detail="Project not found.")
+        return [
+            RequirementResponse.model_validate(dict(row))
+            for row in database.list_requirements(project_id, principal.tenant_id)
+        ]
+
+    @application.post(
+        "/api/projects/{project_id}/requirements",
+        response_model=RequirementResponse,
+        status_code=201,
+    )
+    async def create_requirement(
+        project_id: UUID,
+        payload: CreateRequirementRequest,
+        principal: Annotated[Principal, Depends(require_csrf)],
+    ) -> RequirementResponse:
+        try:
+            row = database.create_requirement(
+                uuid4(), project_id, principal.tenant_id, payload.title,
+                payload.description, payload.priority, payload.source,
+                principal.user_id, datetime.now(UTC).isoformat(),
+            )
+        except LookupError as error:
+            raise HTTPException(status_code=404, detail="Active project not found.") from error
+        return RequirementResponse.model_validate(dict(row))
+
+    @application.get(
+        "/api/projects/{project_id}/requirements/{requirement_id}",
+        response_model=RequirementResponse,
+    )
+    async def get_requirement(
+        project_id: UUID, requirement_id: UUID,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+    ) -> RequirementResponse:
+        row = database.get_requirement(requirement_id, project_id, principal.tenant_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Requirement not found.")
+        return RequirementResponse.model_validate(dict(row))
+
+    @application.patch(
+        "/api/projects/{project_id}/requirements/{requirement_id}",
+        response_model=RequirementResponse,
+    )
+    async def update_requirement(
+        project_id: UUID, requirement_id: UUID, payload: UpdateRequirementRequest,
+        principal: Annotated[Principal, Depends(require_csrf)],
+    ) -> RequirementResponse:
+        existing = database.get_requirement(requirement_id, project_id, principal.tenant_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Requirement not found.")
+        changes = payload.model_dump(exclude_unset=True)
+        values = {
+            "title": changes.get("title", existing["title"]),
+            "description": changes.get("description", existing["description"]),
+            "priority": changes.get("priority", existing["priority"]),
+            "status": changes.get("status", existing["status"]),
+            "source": changes.get("source", existing["source"]),
+        }
+        if any(value is None for value in values.values()):
+            raise HTTPException(status_code=422, detail="Requirement fields cannot be null.")
+        row = database.update_requirement(
+            requirement_id, project_id, principal.tenant_id, **values,
+            now=datetime.now(UTC).isoformat(),
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Requirement not found.")
+        return RequirementResponse.model_validate(dict(row))
 
     @application.get("/api/conversations", response_model=list[ConversationResponse])
     async def list_conversations(

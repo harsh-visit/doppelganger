@@ -2,7 +2,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -126,7 +126,7 @@ def test_migration_preserves_existing_conversations_and_is_idempotent(tmp_path) 
     database.initialize()
 
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
         assert connection.execute(
             "SELECT title FROM conversations WHERE id = ?",
             (conversation_id,),
@@ -152,7 +152,7 @@ def test_migration_preserves_existing_conversations_and_is_idempotent(tmp_path) 
 def test_migration_rejects_a_database_from_a_newer_schema_version(tmp_path) -> None:
     database = make_database(tmp_path)
     with database._connection() as connection:
-        connection.execute("PRAGMA user_version = 6")
+        connection.execute("PRAGMA user_version = 7")
 
     with pytest.raises(RuntimeError, match="newer than supported"):
         database.initialize()
@@ -215,7 +215,7 @@ def test_version_one_migration_adds_reconciliation_state(tmp_path) -> None:
     database.initialize()
 
     with database._connection() as migrated:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 6
         terminal = migrated.execute(
             "SELECT lifecycle_state, outcome FROM chat_requests WHERE request_id = ?",
             (terminal_id,),
@@ -548,4 +548,53 @@ def test_project_creation_requires_creator_membership(tmp_path) -> None:
             "",
             user_id,
             now,
+        )
+
+
+def test_requirement_persistence_and_project_scoping(tmp_path) -> None:
+    database = make_database(tmp_path)
+    now = _STARTED_AT.isoformat()
+    user, tenant = uuid4(), uuid4()
+    other_user, other_tenant = uuid4(), uuid4()
+    database.create_user(user, tenant, "req@test.test", "hash", now)
+    database.create_user(other_user, other_tenant, "other-req@test.test", "hash", now)
+    project = uuid4()
+    database.create_project(project, tenant, "Payments", "PAY", "", user, now)
+
+    first = database.create_requirement(
+        uuid4(), project, tenant, "Payment succeeds", "Valid payment accepted.",
+        "high", "manual", user, now,
+    )
+    second = database.create_requirement(
+        uuid4(), project, tenant, "Payment declined", "Invalid payment declined.",
+        "medium", "story-42", user, now,
+    )
+    assert first["requirement_key"] == "PAY-REQ-0001"
+    assert second["requirement_key"] == "PAY-REQ-0002"
+    assert len(database.list_requirements(project, tenant)) == 2
+    assert database.list_requirements(project, other_tenant) == []
+    assert database.get_requirement(UUID(first["id"]), project, other_tenant) is None
+
+    updated = database.update_requirement(
+        UUID(first["id"]), project, tenant,
+        title="Payment processed", description="Updated detail.",
+        priority="critical", status="approved", source="story-99",
+        now="2026-01-02T00:00:00+00:00",
+    )
+    assert updated["priority"] == "critical"
+    assert updated["status"] == "approved"
+    assert updated["requirement_key"] == "PAY-REQ-0001"
+
+
+def test_requirement_creation_rejects_archived_project(tmp_path) -> None:
+    database = make_database(tmp_path)
+    now = _STARTED_AT.isoformat()
+    user, tenant, project = uuid4(), uuid4(), uuid4()
+    database.create_user(user, tenant, "archived-req@test.test", "hash", now)
+    database.create_project(project, tenant, "Archived", "ARCH", "", user, now)
+    database.archive_project(project, tenant, now)
+    with pytest.raises(LookupError, match="Active project"):
+        database.create_requirement(
+            uuid4(), project, tenant, "Cannot create", "", "medium",
+            "manual", user, now,
         )

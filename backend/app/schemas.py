@@ -145,3 +145,34 @@ class UpdateProjectRequest(BaseModel):
         pattern=r"^[A-Za-z][A-Za-z0-9_-]*$",
     )
     description: str | None = Field(default=None, max_length=2000)
+
+
+class RequirementResponse(BaseModel):
+    id: UUID
+    project_id: UUID
+    tenant_id: UUID
+    requirement_number: int
+    requirement_key: str
+    title: str
+    description: str
+    priority: Literal["low", "medium", "high", "critical"]
+    status: Literal["draft", "approved", "deprecated"]
+    source: str
+    created_by_user_id: UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CreateRequirementRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    description: str = Field(default="", max_length=10000)
+    priority: Literal["low", "medium", "high", "critical"] = "medium"
+    source: str = Field(default="manual", min_length=1, max_length=1000)
+
+
+class UpdateRequirementRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=10000)
+    priority: Literal["low", "medium", "high", "critical"] | None = None
+    status: Literal["draft", "approved", "deprecated"] | None = None
+    source: str | None = Field(default=None, min_length=1, max_length=1000)
