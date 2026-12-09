@@ -113,3 +113,35 @@ class UserUsageResponse(BaseModel):
     completion_tokens: int | None
     total_tokens: int | None
     models: list[ModelUsageResponse]
+
+
+
+class ProjectResponse(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    name: str
+    project_key: str
+    description: str
+    status: Literal["active", "archived"]
+    created_by_user_id: UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CreateProjectRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    project_key: str = Field(
+        min_length=2, max_length=32, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$"
+    )
+    description: str = Field(default="", max_length=2000)
+
+
+class UpdateProjectRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    project_key: str | None = Field(
+        default=None,
+        min_length=2,
+        max_length=32,
+        pattern=r"^[A-Za-z][A-Za-z0-9_-]*$",
+    )
+    description: str | None = Field(default=None, max_length=2000)

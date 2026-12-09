@@ -126,7 +126,7 @@ def test_migration_preserves_existing_conversations_and_is_idempotent(tmp_path) 
     database.initialize()
 
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
         assert connection.execute(
             "SELECT title FROM conversations WHERE id = ?",
             (conversation_id,),
@@ -152,7 +152,7 @@ def test_migration_preserves_existing_conversations_and_is_idempotent(tmp_path) 
 def test_migration_rejects_a_database_from_a_newer_schema_version(tmp_path) -> None:
     database = make_database(tmp_path)
     with database._connection() as connection:
-        connection.execute("PRAGMA user_version = 5")
+        connection.execute("PRAGMA user_version = 6")
 
     with pytest.raises(RuntimeError, match="newer than supported"):
         database.initialize()
@@ -215,7 +215,7 @@ def test_version_one_migration_adds_reconciliation_state(tmp_path) -> None:
     database.initialize()
 
     with database._connection() as migrated:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 5
         terminal = migrated.execute(
             "SELECT lifecycle_state, outcome FROM chat_requests WHERE request_id = ?",
             (terminal_id,),
@@ -459,3 +459,93 @@ def test_sqlite_writer_persists_concurrent_requests_and_attempts(tmp_path) -> No
     assert request_count == len(request_ids)
     assert attempt_count == len(request_ids)
     assert orphan_count == 0
+
+
+
+def test_project_migration_and_tenant_scoped_persistence(tmp_path) -> None:
+    database = make_database(tmp_path)
+    now = _STARTED_AT.isoformat()
+
+    user_one, tenant_one = uuid4(), uuid4()
+    user_two, tenant_two = uuid4(), uuid4()
+    database.create_user(user_one, tenant_one, "one@projects.test", "hash", now)
+    database.create_user(user_two, tenant_two, "two@projects.test", "hash", now)
+
+    project_id = uuid4()
+    project = database.create_project(
+        project_id,
+        tenant_one,
+        "Payments QA",
+        "pay",
+        "Regression coverage for payments.",
+        user_one,
+        now,
+    )
+
+    assert project["id"] == str(project_id)
+    assert project["project_key"] == "PAY"
+    assert project["status"] == "active"
+    assert len(database.list_projects(tenant_one)) == 1
+    assert database.list_projects(tenant_two) == []
+    assert database.get_project(project_id, tenant_two) is None
+
+    updated = database.update_project(
+        project_id,
+        tenant_one,
+        name="Payments Quality",
+        project_key="PAY",
+        description="Updated project description.",
+        now="2026-01-02T00:00:00+00:00",
+    )
+    assert updated is not None
+    assert updated["name"] == "Payments Quality"
+    assert updated["description"] == "Updated project description."
+
+    assert database.archive_project(
+        project_id,
+        tenant_one,
+        "2026-01-03T00:00:00+00:00",
+    )
+    assert database.list_projects(tenant_one) == []
+    archived = database.list_projects(tenant_one, include_archived=True)
+    assert len(archived) == 1
+    assert archived[0]["status"] == "archived"
+
+
+def test_project_key_is_unique_within_tenant_but_not_across_tenants(tmp_path) -> None:
+    database = make_database(tmp_path)
+    now = _STARTED_AT.isoformat()
+    user_one, tenant_one = uuid4(), uuid4()
+    user_two, tenant_two = uuid4(), uuid4()
+    database.create_user(user_one, tenant_one, "a@projects.test", "hash", now)
+    database.create_user(user_two, tenant_two, "b@projects.test", "hash", now)
+
+    database.create_project(
+        uuid4(), tenant_one, "Project A", "CORE", "", user_one, now
+    )
+    database.create_project(
+        uuid4(), tenant_two, "Project B", "CORE", "", user_two, now
+    )
+
+    with pytest.raises(sqlite3.IntegrityError):
+        database.create_project(
+            uuid4(), tenant_one, "Project C", "core", "", user_one, now
+        )
+
+
+def test_project_creation_requires_creator_membership(tmp_path) -> None:
+    database = make_database(tmp_path)
+    now = _STARTED_AT.isoformat()
+    user_id, tenant_id = uuid4(), uuid4()
+    database.create_user(user_id, tenant_id, "member@projects.test", "hash", now)
+
+    with pytest.raises(LookupError, match="not a member"):
+        database.create_project(
+            uuid4(),
+            uuid4(),
+            "Invalid Project",
+            "INVALID",
+            "",
+            user_id,
+            now,
+        )

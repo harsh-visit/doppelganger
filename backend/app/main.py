@@ -90,6 +90,9 @@ from app.schemas import (
     ModelUsageResponse,
     PasswordChangeRequest,
     ProviderStatus,
+    ProjectResponse,
+    CreateProjectRequest,
+    UpdateProjectRequest,
     RegisterRequest,
     UpdateUserSettingsRequest,
     UserSettingsResponse,
@@ -185,7 +188,7 @@ def create_app(
         CORSMiddleware,
         allow_origins=app_settings.cors_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type", "X-CSRF-Token"],
     )
 
@@ -537,6 +540,120 @@ def create_app(
             health="healthy",
             detail="The provider returned a successful health-check response.",
         )
+
+    def require_project_admin(principal: Principal) -> None:
+        if principal.tenant_role not in {"owner", "admin"}:
+            raise HTTPException(
+                status_code=403,
+                detail="Organization owner or admin access is required.",
+            )
+
+    @application.get("/api/projects", response_model=list[ProjectResponse])
+    async def list_projects(
+        principal: Annotated[Principal, Depends(get_current_principal)],
+        include_archived: bool = False,
+    ) -> list[ProjectResponse]:
+        rows = database.list_projects(
+            principal.tenant_id,
+            include_archived=include_archived,
+        )
+        return [ProjectResponse.model_validate(dict(row)) for row in rows]
+
+    @application.post(
+        "/api/projects",
+        response_model=ProjectResponse,
+        status_code=201,
+    )
+    async def create_project(
+        payload: CreateProjectRequest,
+        principal: Annotated[Principal, Depends(require_csrf)],
+    ) -> ProjectResponse:
+        require_project_admin(principal)
+        now = datetime.now(UTC).isoformat()
+        try:
+            row = database.create_project(
+                uuid4(),
+                principal.tenant_id,
+                payload.name,
+                payload.project_key,
+                payload.description,
+                principal.user_id,
+                now,
+            )
+        except sqlite3.IntegrityError as error:
+            raise HTTPException(
+                status_code=409,
+                detail="A project with that key already exists in this organization.",
+            ) from error
+        return ProjectResponse.model_validate(dict(row))
+
+    @application.get(
+        "/api/projects/{project_id}",
+        response_model=ProjectResponse,
+    )
+    async def get_project(
+        project_id: UUID,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+    ) -> ProjectResponse:
+        row = database.get_project(project_id, principal.tenant_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Project not found.")
+        return ProjectResponse.model_validate(dict(row))
+
+    @application.patch(
+        "/api/projects/{project_id}",
+        response_model=ProjectResponse,
+    )
+    async def update_project(
+        project_id: UUID,
+        payload: UpdateProjectRequest,
+        principal: Annotated[Principal, Depends(require_csrf)],
+    ) -> ProjectResponse:
+        require_project_admin(principal)
+        existing = database.get_project(project_id, principal.tenant_id)
+        if existing is None or existing["status"] != "active":
+            raise HTTPException(status_code=404, detail="Project not found.")
+
+        changes = payload.model_dump(exclude_unset=True)
+        values = {
+            "name": changes.get("name", existing["name"]),
+            "project_key": changes.get("project_key", existing["project_key"]),
+            "description": changes.get("description", existing["description"]),
+        }
+        if any(value is None for value in values.values()):
+            raise HTTPException(status_code=422, detail="Project fields cannot be null.")
+
+        try:
+            row = database.update_project(
+                project_id,
+                principal.tenant_id,
+                **values,
+                now=datetime.now(UTC).isoformat(),
+            )
+        except sqlite3.IntegrityError as error:
+            raise HTTPException(
+                status_code=409,
+                detail="A project with that key already exists in this organization.",
+            ) from error
+
+        if row is None:
+            raise HTTPException(status_code=404, detail="Project not found.")
+        return ProjectResponse.model_validate(dict(row))
+
+    @application.delete("/api/projects/{project_id}", status_code=204)
+    async def archive_project(
+        project_id: UUID,
+        principal: Annotated[Principal, Depends(require_csrf)],
+    ) -> Response:
+        require_project_admin(principal)
+        archived = database.archive_project(
+            project_id,
+            principal.tenant_id,
+            datetime.now(UTC).isoformat(),
+        )
+        if not archived:
+            raise HTTPException(status_code=404, detail="Project not found.")
+        return Response(status_code=204)
 
     @application.get("/api/conversations", response_model=list[ConversationResponse])
     async def list_conversations(

@@ -1134,3 +1134,106 @@ def test_chat_cancellation_records_terminal_request_outcome(tmp_path, monkeypatc
     assert recorder.attempts[0].outcome is AttemptOutcome.CANCELLED
     assert len(recorder.requests) == 1
 
+
+
+
+def test_project_api_lifecycle(tmp_path) -> None:
+    client = authenticated_client(create_app(make_settings(tmp_path)))
+
+    created = client.post(
+        "/api/projects",
+        json={
+            "name": "Payments QA",
+            "project_key": "pay",
+            "description": "Payment quality project",
+        },
+    )
+    assert created.status_code == 201
+    project = created.json()
+    project_id = project["id"]
+    assert project["project_key"] == "PAY"
+    assert project["status"] == "active"
+
+    listed = client.get("/api/projects")
+    assert listed.status_code == 200
+    assert [item["id"] for item in listed.json()] == [project_id]
+
+    fetched = client.get(f"/api/projects/{project_id}")
+    assert fetched.status_code == 200
+    assert fetched.json()["name"] == "Payments QA"
+
+    updated = client.patch(
+        f"/api/projects/{project_id}",
+        json={"name": "Payments Quality Engineering"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "Payments Quality Engineering"
+
+    archived = client.delete(f"/api/projects/{project_id}")
+    assert archived.status_code == 204
+
+    assert client.get(f"/api/projects/{project_id}").json()["status"] == "archived"
+    assert client.get("/api/projects").json() == []
+    assert len(client.get("/api/projects?include_archived=true").json()) == 1
+
+
+def test_project_api_enforces_tenant_isolation(tmp_path) -> None:
+    app = create_app(make_settings(tmp_path))
+    first = authenticated_client(app)
+    second = authenticated_client(app)
+
+    created = first.post(
+        "/api/projects",
+        json={"name": "Private Project", "project_key": "PRIV"},
+    )
+    assert created.status_code == 201
+
+    project_id = created.json()["id"]
+    assert second.get(f"/api/projects/{project_id}").status_code == 404
+    assert second.get("/api/projects").json() == []
+
+
+def test_project_api_rejects_duplicate_keys_and_non_admin_writes(tmp_path) -> None:
+    app = create_app(make_settings(tmp_path))
+    client = authenticated_client(app)
+
+    first = client.post(
+        "/api/projects",
+        json={"name": "First Project", "project_key": "DUP"},
+    )
+    assert first.status_code == 201
+
+    duplicate = client.post(
+        "/api/projects",
+        json={"name": "Duplicate Project", "project_key": "dup"},
+    )
+    assert duplicate.status_code == 409
+
+    principal = app.state.database.get_session(
+        __import__("app.auth", fromlist=["token_hash"]).token_hash(
+            client.cookies.get(app.state.settings.session_cookie_name)
+        ),
+        datetime.now(UTC).isoformat(),
+    )
+    assert principal is not None
+    with app.state.database._connection() as connection:
+        connection.execute(
+            "UPDATE tenant_memberships SET role = 'member' "
+            "WHERE tenant_id = ? AND user_id = ?",
+            (principal["tenant_id"], principal["user_id"]),
+        )
+
+    denied = client.post(
+        "/api/projects",
+        json={"name": "Blocked Project", "project_key": "BLOCK"},
+    )
+    assert denied.status_code == 403
+
+    denied_update = client.patch(
+        f"/api/projects/{first.json()['id']}",
+        json={"name": "Blocked Update"},
+    )
+    assert denied_update.status_code == 403
+
+    denied_archive = client.delete(f"/api/projects/{first.json()['id']}")
+    assert denied_archive.status_code == 403

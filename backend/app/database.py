@@ -14,7 +14,7 @@ from app.instrumentation import (
 )
 from app.schemas import ConversationResponse, MessageResponse
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 _REQUEST_OUTCOMES = tuple(outcome.value for outcome in RequestOutcome)
 _ATTEMPT_OUTCOMES = (
     AttemptOutcome.SUCCEEDED.value,
@@ -109,6 +109,9 @@ class Database:
                 version = 3
             if version < 4:
                 self._migrate_to_version_four(connection)
+                version = 4
+            if version < 5:
+                self._migrate_to_version_five(connection)
             connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             connection.commit()
         except BaseException:
@@ -430,6 +433,33 @@ class Database:
         )
         connection.execute(
             "ALTER TABLE users ADD COLUMN privacy_version TEXT"
+        )
+
+    @staticmethod
+    def _migrate_to_version_five(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL
+                    REFERENCES tenants(id) ON DELETE CASCADE,
+                name TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 120),
+                project_key TEXT NOT NULL COLLATE NOCASE
+                    CHECK (length(trim(project_key)) BETWEEN 2 AND 32),
+                description TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active', 'archived')),
+                created_by_user_id TEXT
+                    REFERENCES users(id) ON DELETE SET NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (tenant_id, project_key)
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX projects_tenant_status_updated_idx "
+            "ON projects(tenant_id, status, updated_at)"
         )
 
     def create_user(
@@ -987,6 +1017,127 @@ class Database:
                     or existing["worker_instance_id"] != event.worker_instance_id
                 ):
                     raise ValueError("Attempt ID is already associated with another request.")
+
+    def create_project(
+        self,
+        project_id: UUID,
+        tenant_id: UUID,
+        name: str,
+        project_key: str,
+        description: str,
+        created_by_user_id: UUID,
+        now: str,
+    ) -> sqlite3.Row:
+        with self._connection() as connection:
+            membership = connection.execute(
+                "SELECT 1 FROM tenant_memberships "
+                "WHERE tenant_id = ? AND user_id = ?",
+                (str(tenant_id), str(created_by_user_id)),
+            ).fetchone()
+            if membership is None:
+                raise LookupError("Project creator is not a member of this organization.")
+
+            connection.execute(
+                """
+                INSERT INTO projects (
+                    id, tenant_id, name, project_key, description,
+                    created_by_user_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(project_id),
+                    str(tenant_id),
+                    name.strip(),
+                    project_key.strip().upper(),
+                    description,
+                    str(created_by_user_id),
+                    now,
+                    now,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM projects WHERE id = ? AND tenant_id = ?",
+                (str(project_id), str(tenant_id)),
+            ).fetchone()
+            assert row is not None
+            return row
+
+    def list_projects(
+        self,
+        tenant_id: UUID,
+        *,
+        include_archived: bool = False,
+    ) -> list[sqlite3.Row]:
+        with self._connection() as connection:
+            if include_archived:
+                return connection.execute(
+                    "SELECT * FROM projects WHERE tenant_id = ? "
+                    "ORDER BY updated_at DESC, name COLLATE NOCASE",
+                    (str(tenant_id),),
+                ).fetchall()
+            return connection.execute(
+                "SELECT * FROM projects WHERE tenant_id = ? AND status = 'active' "
+                "ORDER BY updated_at DESC, name COLLATE NOCASE",
+                (str(tenant_id),),
+            ).fetchall()
+
+    def get_project(
+        self,
+        project_id: UUID,
+        tenant_id: UUID,
+    ) -> sqlite3.Row | None:
+        with self._connection() as connection:
+            return connection.execute(
+                "SELECT * FROM projects WHERE id = ? AND tenant_id = ?",
+                (str(project_id), str(tenant_id)),
+            ).fetchone()
+
+    def update_project(
+        self,
+        project_id: UUID,
+        tenant_id: UUID,
+        *,
+        name: str,
+        project_key: str,
+        description: str,
+        now: str,
+    ) -> sqlite3.Row | None:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE projects
+                SET name = ?, project_key = ?, description = ?, updated_at = ?
+                WHERE id = ? AND tenant_id = ? AND status = 'active'
+                """,
+                (
+                    name.strip(),
+                    project_key.strip().upper(),
+                    description,
+                    now,
+                    str(project_id),
+                    str(tenant_id),
+                ),
+            )
+            if cursor.rowcount == 0:
+                return None
+            return connection.execute(
+                "SELECT * FROM projects WHERE id = ? AND tenant_id = ?",
+                (str(project_id), str(tenant_id)),
+            ).fetchone()
+
+    def archive_project(
+        self,
+        project_id: UUID,
+        tenant_id: UUID,
+        now: str,
+    ) -> bool:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "UPDATE projects SET status = 'archived', updated_at = ? "
+                "WHERE id = ? AND tenant_id = ? AND status = 'active'",
+                (now, str(project_id), str(tenant_id)),
+            )
+            return cursor.rowcount == 1
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
