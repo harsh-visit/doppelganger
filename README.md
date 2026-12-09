@@ -1,24 +1,88 @@
-# Doppelgänger — Phase 1
+# Doppelgänger
 
-A modular AI assistant foundation with a React/TypeScript frontend, FastAPI backend, LiteLLM provider adapter, and SQLite conversation storage. No model is assumed to exist or be available: configure model metadata and provider credentials explicitly.
+**Quality Engineering Intelligence Platform — QA-first product direction**
+
+Doppelgänger is evolving into a business-oriented platform for software quality engineering. Its long-term goal is to help engineering teams connect requirements, test cases, defects, code changes, and release evidence so they can understand change impact, investigate failures, and make better-supported software delivery decisions.
+
+The current repository is the technical foundation: a React/TypeScript application, FastAPI backend, configurable AI model routing, authentication, conversation persistence, and document/image processing. The QA intelligence capabilities described in the product strategy are planned work, not features that should be assumed to exist today.
+
+> **Product principle:** AI-generated analysis must be reviewable, traceable to evidence, and explicit about uncertainty. Consequential QA and release decisions remain under human control.
+
+## Product direction
+
+The initial product focus is **Requirements-to-Regression Intelligence**:
+
+1. Ingest a requirement, user story, defect report, or change summary.
+2. Extract requirements, acceptance criteria, assumptions, and ambiguities.
+3. Generate structured positive, negative, boundary, and exception test scenarios.
+4. Link proposed test cases to their source requirements.
+5. Help QA teams review, edit, approve, and organize test cases.
+6. Use available project context to suggest related tests and potential regression areas.
+7. Explain recommendations with evidence and limitations.
+
+The broader platform vision includes a Quality Context Graph, evidence-backed analysis, change-impact intelligence, failure investigation, and release assurance.
+
+See [docs/PRODUCT_STRATEGY.md](docs/PRODUCT_STRATEGY.md) for the product thesis, target customers, differentiation, MVP scope, business model, architecture direction, and roadmap.
+
+## Current implementation
+
+The existing codebase currently provides:
+
+- React, TypeScript, and Vite frontend.
+- Python and FastAPI backend.
+- Configurable provider/model registry and LiteLLM-based provider adapter.
+- Task classification, model ranking, retry, fallback, and provider cooldown handling.
+- User registration, login, session management, and CSRF protection.
+- User-owned conversations and messages stored in SQLite.
+- PDF, DOCX, TXT, Markdown, CSV, and common image attachment processing.
+- Image OCR support through Pillow and Tesseract when configured.
+- Backend and frontend automated test suites.
+
+These are foundation capabilities. They do not yet constitute the planned QA intelligence platform.
+
+## Repository structure
+
+```text
+.
+├── backend/
+│   ├── app/          # FastAPI application, routing, providers, persistence
+│   └── tests/        # Backend tests
+├── frontend/
+│   └── src/          # React application and UI
+├── docs/
+│   └── PRODUCT_STRATEGY.md
+├── .env.example
+└── README.md
+```
 
 ## Requirements
 
 - Python 3.11+
 - Node.js 20+
-- An API key for at least one configured model provider to send chat messages
+- At least one configured AI provider/model to use chat functionality
+- Tesseract OCR installed if local OCR is required
 
-## Backend setup
+## Local development
+
+### 1. Clone the repository
+
+```sh
+git clone https://github.com/harsh-visit/doppelganger.git
+cd doppelganger
+```
+
+### 2. Configure the backend
 
 ```sh
 cd backend
 python -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
-cp ../.env.example ../.env
+cd ..
+cp .env.example .env
 ```
 
-Edit `.env` and configure providers and models separately:
+Edit the root `.env` file to configure provider and model metadata. Example:
 
 ```dotenv
 DOPPELGANGER_PROVIDERS=[{"id":"gateway-a","adapter_type":"litellm","base_url":"http://localhost:3001/v1","api_key_env":"GATEWAY_A_API_KEY","enabled":true}]
@@ -26,38 +90,28 @@ DOPPELGANGER_MODELS=[{"id":"gateway-a/auto","name":"Gateway A Auto","provider_id
 GATEWAY_A_API_KEY=your-key
 ```
 
-Replace the example IDs, endpoint, model identifier, context length, pricing, and quota with values appropriate to the provider. The model `id` is Doppelgänger's selection ID; `provider_model_id` is what the adapter sends upstream. Provider entries reference credential environment-variable names only—the key values stay in the backend environment and are never returned by the API. Multiple provider entries can use the same `adapter_type` with different endpoints and key-variable references.
+Replace the example endpoint, IDs, model identifier, context length, and credential with values supplied by your provider. Keep real credentials in `.env`; never commit them.
 
-The backend loads `.env` from the repository root. Authentication uses the `DOPPELGANGER_SESSION_*`, `DOPPELGANGER_CORS_ORIGINS`, and `DOPPELGANGER_AUTH_RATE_LIMIT_PER_MINUTE` settings shown in `.env.example`. The session cookie is `HttpOnly`, and its contents are random opaque tokens whose hashes are stored in SQLite. Keep `DOPPELGANGER_SESSION_COOKIE_SECURE=true` in deployed HTTPS environments. For local HTTP development only, set it to `false`; `SameSite=None` is rejected unless secure cookies are enabled. Add every trusted frontend origin to `DOPPELGANGER_CORS_ORIGINS`.
+The backend loads `.env` from the repository root. Authentication settings, CORS origins, session-cookie options, rate limits, and the optional first-admin bootstrap token are documented in `.env.example`.
 
-Registration is open to new users. Passwords must be at least 12 characters and are hashed with Argon2id. Login and registration are rate-limited. Authenticated unsafe requests require both an allowed `Origin` and a session-bound `X-CSRF-Token`; the frontend obtains this token from the session response and keeps it in memory. Configure a random `DOPPELGANGER_ADMIN_BOOTSTRAP_TOKEN` outside source control only when enrolling the first platform administrator. The token can be supplied during registration once; later bootstrap attempts cannot create another administrator. Remove the setting after initial enrollment.
+For local HTTP development, configure the session cookie for non-secure local use. For deployed HTTPS environments, keep secure cookies enabled and set trusted frontend origins explicitly. Remove the admin bootstrap token after initial administrator enrollment.
 
-`/health` is public. Chat, model/provider listing, conversations, settings, and usage require an authenticated session. Provider health-check actions additionally require a platform administrator. `POST /api/auth/logout`, `POST /api/auth/password`, and `POST /api/auth/account/delete` provide session revocation, password change, and account deletion. Account deletion requires the current password and removes the user's personal conversations; no provider credentials are exposed to clients.
+### 3. Start the backend
 
-The additive SQLite migration advances `PRAGMA user_version` to 3, preserving existing conversations and messages. Pre-authentication conversations have no owner and are deliberately inaccessible through authenticated conversation APIs; this release does not automatically claim or reassign legacy data. SQLite remains the current persistence implementation rather than a production-scale guarantee. For multi-instance or higher-write deployments, plan a separate migration to a server database such as PostgreSQL using explicit schema migrations and a database abstraction; do not copy the SQLite file while the service is running.
-
-This is the initial authentication foundation, not a complete account-management product: email verification, password-reset delivery, OAuth/OIDC flows, organization invitations and membership management, and administrative user-management workflows are not implemented. An external identity table is reserved for future OAuth/SSO integration, but no OAuth flow is active. Each registration currently creates one personal tenant; there is no organization-sharing UI or invitation flow.
-
-The prior model format using `provider`, `api_key_env`, and `requires_api_key` is normalized at settings load for compatibility. In particular, an existing `provider="openai"` model keeps its model ID as its provider-native ID and uses `OPENAI_API_BASE` if set. New configurations should use explicit provider entries instead.
-
-The `pricing` and `quota` model fields are metadata only; they are not billing or quota enforcement. Provider status reports credential configuration separately from live health. A health check sends a minimal request and may incur a small charge.
-
-The internal provider reply can carry optional validated token usage when LiteLLM returns it. Missing or invalid counts remain unavailable, and LiteLLM usage without explicit provenance is labeled `unknown`. Usage is not persisted or exposed through the chat API, and provider cost is neither extracted nor estimated.
-
-Routing uses process-local provider/model health and cooldown state. By default, transient timeout, network, and server failures receive one retry per target, with exponential backoff and jitter; requests are capped at six total provider attempts and a 45-second deadline. Rate limits are not retried immediately: the router honors a valid `Retry-After` or uses a 30-second cooldown. All limits and backoff values can be adjusted with the `DOPPELGANGER_ROUTER_*` settings in `.env.example`.
-
-The router enforces request deadlines by requesting cancellation of provider tasks. Python cannot forcibly terminate a coroutine that suppresses cancellation, so an already-started provider operation may continue after the client receives `504`; cancellation does not prove that the upstream request stopped. The router tracks at most 20 provider tasks, observes their eventual exceptions, and fails fast with `503` while that capacity is full. If tasks never finish, provider capacity remains unavailable until they finish or the process restarts. On application shutdown, the router cancels outstanding provider tasks and waits up to 0.5 seconds; cancellation-resistant tasks may still be running when shutdown continues. Lease cleanup and final runtime-state recording share a 0.1-second request cleanup allowance; pending lease cleanup remains tracked and token-validated.
-
-Start the API from the repository root:
+From the repository root:
 
 ```sh
 cd backend
 uvicorn app.main:app --reload
 ```
 
-The API is available at `http://localhost:8000`; interactive API documentation is at `/docs`. Without a configured model/provider, the API still starts and `/health` remains available, while chat returns a clear `503` configuration error.
+The API is available at `http://localhost:8000`; interactive API documentation is available at `http://localhost:8000/docs`.
 
-## Frontend setup
+Without a configured provider/model, the API can start and its health endpoint remains available, but chat requests cannot be completed.
+
+### 4. Start the frontend
+
+In a second terminal:
 
 ```sh
 cd frontend
@@ -65,14 +119,19 @@ npm install
 npm run dev
 ```
 
-Vite proxies `/api` requests to `http://localhost:8000`. Set `VITE_API_BASE_URL` only when using a different API origin. The frontend receives model metadata only, never provider credentials.
+Vite proxies `/api` requests to `http://localhost:8000`. Set `VITE_API_BASE_URL` only when using a different API origin.
 
-## Tests and build
+## Tests
+
+Backend:
 
 ```sh
 cd backend
+source .venv/bin/activate
 pytest
 ```
+
+Frontend:
 
 ```sh
 cd frontend
@@ -80,11 +139,34 @@ npm test
 npm run build
 ```
 
-## Current boundaries
+Run relevant tests and builds before committing changes.
 
-- REST API and local SQLite persistence for user-owned conversations/messages, user settings/usage summaries, and allowlisted chat request/provider attempt telemetry.
-- SQLite schema changes use additive `PRAGMA user_version` migrations. Telemetry writes and structured diagnostics use bounded background queues and remain fail-open; events or logs can be dropped if a queue is full or the process exits before queued work completes. On graceful shutdown, drained inactive request placeholders are marked incomplete; active requests are not reconciled, and a later terminal event can still complete an incomplete record. An abrupt process exit can leave placeholders pending.
-- Provider/model registry populated only from `DOPPELGANGER_MODELS`.
-- Pluggable provider and router interfaces; LiteLLM is the initial adapter.
-- Fallback attempts are explicit in the returned model/provider metadata.
-- Provider keys, external integrations, and assistant-triggered external actions are intentionally not exposed or implemented.
+## Architecture and current boundaries
+
+- The backend currently uses SQLite. This is the existing development persistence implementation, not a claim of production-scale multi-tenant readiness.
+- The database layer currently supports SQLite URLs only. A PostgreSQL migration is required before production multi-tenant or higher-concurrency business use.
+- Existing authentication creates a personal tenant for each registration. Organization sharing, invitations, and organization-level membership management are not yet implemented.
+- Provider/model availability is configured through environment metadata; no specific model or provider is assumed to exist.
+- Provider credentials remain in the backend environment and are not returned to the frontend.
+- Model pricing and quota fields are metadata, not billing or quota enforcement.
+- Provider health and retry state have process-local limitations.
+- External business-system integrations and assistant-triggered external actions are not implemented.
+- The QA domain model, quality context graph, evidence engine, test generation workflows, regression analysis, and release assurance are planned capabilities.
+
+See [docs/PRODUCT_STRATEGY.md](docs/PRODUCT_STRATEGY.md) for planned architecture and delivery boundaries.
+
+## Development principles
+
+- Build one valuable business workflow at a time.
+- Inspect existing code before changing architecture.
+- Keep domain logic separate from generic AI orchestration.
+- Preserve evidence and source provenance for generated conclusions.
+- Validate model output before persisting or acting on it.
+- Never fabricate integrations, test executions, evidence, or completed actions.
+- Keep human approval for consequential QA and release decisions.
+- Add automated tests with each meaningful capability.
+- Commit and push each validated milestone immediately.
+
+## Project status
+
+Doppelgänger is at the beginning of its transition from a general-purpose AI workspace foundation to a QA-first Quality Engineering Intelligence Platform. The strategy is documented; the product transformation is underway and should be tracked through small, tested, clearly committed milestones.
