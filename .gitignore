@@ -1,0 +1,39 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.py[cod]
+*.egg-info/
+
+# Local databases and data
+backend/data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Node
+node_modules/
+dist/
+coverage/
+
+# Operating system
+.DS_Store
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Unrelated personal/work files
+/SponsorWise_Dec2025-Dec2026.xlsx
+/Sponsor_Wise_Bugs_and_Enhancements.xlsx
+
+# Local prompt backups and accidental files
+backend/app/system_instructions.py.backup
+backend/app/system_instructions.pyy
