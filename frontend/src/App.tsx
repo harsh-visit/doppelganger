@@ -7,6 +7,8 @@ import {
   Copy,
   FileImage,
   FileText,
+  Download,
+  History,
   Pencil,
   LoaderCircle,
   LogOut,
@@ -29,6 +31,11 @@ import type {
   Message,
   Model,
 } from "./types";
+
+type InstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+};
 
 
 function AttachmentPreview({
@@ -118,6 +125,11 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [authError, setAuthError] = useState("");
+  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
+  const [appInstalled, setAppInstalled] = useState(false);
+  const [iosInstallHelp, setIosInstallHelp] = useState(false);
+  const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
 
   const readyModels = useMemo(() => models.filter((model) => model.configured), [models]);
   const sending = activeConversation
@@ -427,6 +439,24 @@ export default function App() {
   }
 
   const messages = activeConversation?.messages ?? [];
+  const isIosDevice =
+    /iphone|ipad|ipod/i.test(navigator.userAgent) &&
+    (navigator as Navigator & { standalone?: boolean }).standalone !== true;
+  const showInstallButton = !appInstalled && (Boolean(installPrompt) || isIosDevice);
+
+  async function handleInstallApp() {
+    if (!installPrompt) {
+      setIosInstallHelp(true);
+      return;
+    }
+
+    try {
+      await installPrompt.prompt();
+      await installPrompt.userChoice;
+    } finally {
+      setInstallPrompt(null);
+    }
+  }
 
   function toggleVoiceInput() {
     if (listening) {
@@ -468,6 +498,31 @@ export default function App() {
       setListening(false);
     }
   }
+
+  useEffect(() => {
+    const standalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone === true;
+
+    setAppInstalled(standalone);
+
+    const beforeInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as InstallPromptEvent);
+    };
+    const installed = () => {
+      setAppInstalled(true);
+      setInstallPrompt(null);
+    };
+
+    window.addEventListener("beforeinstallprompt", beforeInstallPrompt);
+    window.addEventListener("appinstalled", installed);
+
+    return () => {
+      window.removeEventListener("beforeinstallprompt", beforeInstallPrompt);
+      window.removeEventListener("appinstalled", installed);
+    };
+  }, []);
 
   useEffect(() => {
     const list = document.querySelector(".message-list");
@@ -735,6 +790,16 @@ export default function App() {
         <header className="topbar">
           <div className="topbar-context">Your AI workspace</div>
           <div className="topbar-right">
+            {showInstallButton && (
+              <button
+                className="install-app-button"
+                type="button"
+                onClick={() => void handleInstallApp()}
+              >
+                <Download size={14} />
+                <span>Install app</span>
+              </button>
+            )}
             {activeConversation && (
               <button className="share-conversation-button" type="button" disabled title="Sharing is not available yet">
                 Share
@@ -929,6 +994,171 @@ export default function App() {
     </div>
   </div>
       </main>
+
+      <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+        <button
+          type="button"
+          className="mobile-nav-item mobile-nav-primary"
+          onClick={() => {
+            startConversation();
+            setMobileHistoryOpen(false);
+            setMobileAccountOpen(false);
+          }}
+        >
+          <Plus size={19} />
+          <span>New chat</span>
+        </button>
+        <button
+          type="button"
+          className="mobile-nav-item"
+          aria-expanded={mobileHistoryOpen}
+          onClick={() => {
+            setMobileHistoryOpen(true);
+            setMobileAccountOpen(false);
+          }}
+        >
+          <History size={19} />
+          <span>History</span>
+        </button>
+        <button
+          type="button"
+          className="mobile-nav-item"
+          aria-expanded={mobileAccountOpen}
+          onClick={() => {
+            setMobileAccountOpen(true);
+            setMobileHistoryOpen(false);
+          }}
+        >
+          <UserRound size={19} />
+          <span>Account</span>
+        </button>
+      </nav>
+
+      {mobileHistoryOpen && (
+        <div
+          className="mobile-sheet-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setMobileHistoryOpen(false);
+          }}
+        >
+          <section className="mobile-sheet" role="dialog" aria-modal="true" aria-label="Conversation history">
+            <div className="mobile-sheet-heading">
+              <div>
+                <strong>Conversation history</strong>
+                <span>{conversations.length} conversations</span>
+              </div>
+              <button type="button" aria-label="Close history" onClick={() => setMobileHistoryOpen(false)}>
+                <X size={19} />
+              </button>
+            </div>
+            <button
+              type="button"
+              className="mobile-sheet-new-chat"
+              onClick={() => {
+                startConversation();
+                setMobileHistoryOpen(false);
+              }}
+            >
+              <Plus size={17} /> New conversation
+            </button>
+            <div className="mobile-sheet-list">
+              {conversations.map((conversation) => (
+                <button
+                  type="button"
+                  key={conversation.id}
+                  className={`mobile-sheet-conversation${activeConversation?.id === conversation.id ? " active" : ""}`}
+                  onClick={() => {
+                    setMobileHistoryOpen(false);
+                    void openConversation(conversation.id);
+                  }}
+                >
+                  <MessageSquare size={17} />
+                  <span>{conversation.title}</span>
+                </button>
+              ))}
+              {!conversations.length && (
+                <p className="mobile-sheet-empty">Your conversations will appear here.</p>
+              )}
+            </div>
+            <button
+              type="button"
+              className="mobile-sheet-clear"
+              disabled={!conversations.length || clearingHistory}
+              onClick={() => {
+                setMobileHistoryOpen(false);
+                setClearHistoryOpen(true);
+              }}
+            >
+              <Trash2 size={15} /> Clear conversation history
+            </button>
+          </section>
+        </div>
+      )}
+
+      {mobileAccountOpen && (
+        <div
+          className="mobile-sheet-backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setMobileAccountOpen(false);
+          }}
+        >
+          <section className="mobile-sheet mobile-account-sheet" role="dialog" aria-modal="true" aria-label="Account">
+            <div className="mobile-sheet-heading">
+              <div>
+                <strong>Your account</strong>
+                <span>Signed in to Doppelgänger</span>
+              </div>
+              <button type="button" aria-label="Close account" onClick={() => setMobileAccountOpen(false)}>
+                <X size={19} />
+              </button>
+            </div>
+            <div className="mobile-account-identity">
+              <span className="account-avatar">{user.email.slice(0, 1).toUpperCase()}</span>
+              <div>
+                <strong>{user.email.split("@")[0]}</strong>
+                <span>{user.email}</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="mobile-account-logout"
+              onClick={() => {
+                setMobileAccountOpen(false);
+                setLogoutOpen(true);
+              }}
+            >
+              <LogOut size={17} /> Log out
+            </button>
+          </section>
+        </div>
+      )}
+
+      {iosInstallHelp && (
+        <div className="mobile-sheet-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setIosInstallHelp(false);
+        }}>
+          <section className="mobile-sheet install-help-sheet" role="dialog" aria-modal="true" aria-label="Install Doppelgänger">
+            <div className="mobile-sheet-heading">
+              <div>
+                <strong>Install Doppelgänger</strong>
+                <span>Add the app to your iPhone Home Screen</span>
+              </div>
+              <button type="button" aria-label="Close install instructions" onClick={() => setIosInstallHelp(false)}>
+                <X size={19} />
+              </button>
+            </div>
+            <ol>
+              <li>Open this page in Safari.</li>
+              <li>Tap the Share button in Safari.</li>
+              <li>Choose <strong>Add to Home Screen</strong>.</li>
+              <li>Tap <strong>Add</strong> to finish.</li>
+            </ol>
+            <p>Installation is available when Doppelgänger is served over HTTPS.</p>
+          </section>
+        </div>
+      )}
 
       {logoutOpen && (
         <div className="dialog-backdrop">
