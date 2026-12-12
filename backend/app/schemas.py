@@ -1,8 +1,8 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 
 class ModelResponse(BaseModel):
@@ -176,3 +176,41 @@ class UpdateRequirementRequest(BaseModel):
     priority: Literal["low", "medium", "high", "critical"] | None = None
     status: Literal["draft", "approved", "deprecated"] | None = None
     source: str | None = Field(default=None, min_length=1, max_length=1000)
+
+
+CriterionText = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=3000),
+]
+
+
+class AcceptanceCriterionResponse(BaseModel):
+    id: UUID
+    requirement_id: UUID
+    project_id: UUID
+    tenant_id: UUID
+    criterion_number: int
+    criterion_key: str
+    given: str
+    when_action: str
+    then_result: str
+    scenario_type: Literal["positive", "negative", "boundary", "exception"]
+    status: Literal["draft", "approved"]
+    created_by_user_id: UUID | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CreateAcceptanceCriterionRequest(BaseModel):
+    given: CriterionText
+    when_action: CriterionText
+    then_result: CriterionText
+    scenario_type: Literal["positive", "negative", "boundary", "exception"] = "positive"
+
+
+class UpdateAcceptanceCriterionRequest(BaseModel):
+    given: CriterionText | None = None
+    when_action: CriterionText | None = None
+    then_result: CriterionText | None = None
+    scenario_type: Literal["positive", "negative", "boundary", "exception"] | None = None
+    status: Literal["draft", "approved"] | None = None

@@ -14,7 +14,7 @@ from app.instrumentation import (
 )
 from app.schemas import ConversationResponse, MessageResponse
 
-_SCHEMA_VERSION = 6
+_SCHEMA_VERSION = 7
 _REQUEST_OUTCOMES = tuple(outcome.value for outcome in RequestOutcome)
 _ATTEMPT_OUTCOMES = (
     AttemptOutcome.SUCCEEDED.value,
@@ -115,6 +115,9 @@ class Database:
                 version = 5
             if version < 6:
                 self._migrate_to_version_six(connection)
+                version = 6
+            if version < 7:
+                self._migrate_to_version_seven(connection)
             connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             connection.commit()
         except BaseException:
@@ -497,6 +500,46 @@ class Database:
         connection.execute(
             "CREATE INDEX requirements_tenant_project_idx "
             "ON requirements(tenant_id, project_id)"
+        )
+
+    @staticmethod
+    def _migrate_to_version_seven(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """
+            CREATE TABLE acceptance_criteria (
+                id TEXT PRIMARY KEY,
+                requirement_id TEXT NOT NULL
+                    REFERENCES requirements(id) ON DELETE CASCADE,
+                project_id TEXT NOT NULL
+                    REFERENCES projects(id) ON DELETE CASCADE,
+                tenant_id TEXT NOT NULL
+                    REFERENCES tenants(id) ON DELETE CASCADE,
+                criterion_number INTEGER NOT NULL CHECK (criterion_number >= 1),
+                criterion_key TEXT NOT NULL COLLATE NOCASE,
+                given TEXT NOT NULL CHECK (length(trim(given)) BETWEEN 1 AND 3000),
+                when_action TEXT NOT NULL
+                    CHECK (length(trim(when_action)) BETWEEN 1 AND 3000),
+                then_result TEXT NOT NULL
+                    CHECK (length(trim(then_result)) BETWEEN 1 AND 3000),
+                scenario_type TEXT NOT NULL DEFAULT 'positive'
+                    CHECK (scenario_type IN ('positive', 'negative', 'boundary', 'exception')),
+                status TEXT NOT NULL DEFAULT 'draft'
+                    CHECK (status IN ('draft', 'approved')),
+                created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (requirement_id, criterion_number),
+                UNIQUE (requirement_id, criterion_key)
+            )
+            """
+        )
+        connection.execute(
+            "CREATE INDEX acceptance_criteria_requirement_status_idx "
+            "ON acceptance_criteria(requirement_id, status, criterion_number)"
+        )
+        connection.execute(
+            "CREATE INDEX acceptance_criteria_tenant_project_idx "
+            "ON acceptance_criteria(tenant_id, project_id)"
         )
 
     def create_user(
@@ -1296,6 +1339,188 @@ class Database:
                     AND requirements.tenant_id = ?
                 """,
                 (str(requirement_id), str(project_id), str(tenant_id)),
+            ).fetchone()
+
+    def create_acceptance_criterion(
+        self,
+        criterion_id: UUID,
+        requirement_id: UUID,
+        project_id: UUID,
+        tenant_id: UUID,
+        given: str,
+        when_action: str,
+        then_result: str,
+        scenario_type: str,
+        created_by_user_id: UUID,
+        now: str,
+    ) -> sqlite3.Row:
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            requirement = connection.execute(
+                """
+                SELECT r.requirement_key
+                FROM requirements r
+                JOIN projects p ON p.id = r.project_id
+                WHERE r.id = ? AND r.project_id = ? AND r.tenant_id = ?
+                    AND p.tenant_id = ? AND p.status = 'active'
+                    AND r.status != 'deprecated'
+                """,
+                (
+                    str(requirement_id), str(project_id),
+                    str(tenant_id), str(tenant_id),
+                ),
+            ).fetchone()
+            if requirement is None:
+                raise LookupError(
+                    "Active project and non-deprecated requirement not found."
+                )
+
+            membership = connection.execute(
+                "SELECT 1 FROM tenant_memberships WHERE tenant_id = ? AND user_id = ?",
+                (str(tenant_id), str(created_by_user_id)),
+            ).fetchone()
+            if membership is None:
+                raise LookupError(
+                    "Acceptance criterion creator is not a member of this organization."
+                )
+
+            number = connection.execute(
+                """
+                SELECT COALESCE(MAX(criterion_number), 0) + 1
+                FROM acceptance_criteria WHERE requirement_id = ?
+                """,
+                (str(requirement_id),),
+            ).fetchone()[0]
+            key = f"{requirement['requirement_key']}-AC-{number:04d}"
+
+            connection.execute(
+                """
+                INSERT INTO acceptance_criteria (
+                    id, requirement_id, project_id, tenant_id,
+                    criterion_number, criterion_key, given, when_action,
+                    then_result, scenario_type, created_by_user_id,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(criterion_id), str(requirement_id), str(project_id),
+                    str(tenant_id), number, key, given.strip(),
+                    when_action.strip(), then_result.strip(), scenario_type,
+                    str(created_by_user_id), now, now,
+                ),
+            )
+            row = connection.execute(
+                """
+                SELECT * FROM acceptance_criteria
+                WHERE id = ? AND requirement_id = ? AND tenant_id = ?
+                """,
+                (str(criterion_id), str(requirement_id), str(tenant_id)),
+            ).fetchone()
+            connection.commit()
+            assert row is not None
+            return row
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def list_acceptance_criteria(
+        self, requirement_id: UUID, project_id: UUID, tenant_id: UUID
+    ) -> list[sqlite3.Row]:
+        with self._connection() as connection:
+            return connection.execute(
+                """
+                SELECT ac.*
+                FROM acceptance_criteria ac
+                JOIN requirements r ON r.id = ac.requirement_id
+                JOIN projects p ON p.id = ac.project_id
+                WHERE ac.requirement_id = ? AND ac.project_id = ?
+                    AND ac.tenant_id = ? AND r.project_id = p.id
+                    AND r.tenant_id = p.tenant_id
+                    AND p.status = 'active'
+                ORDER BY ac.criterion_number
+                """,
+                (str(requirement_id), str(project_id), str(tenant_id)),
+            ).fetchall()
+
+    def get_acceptance_criterion(
+        self,
+        criterion_id: UUID,
+        requirement_id: UUID,
+        project_id: UUID,
+        tenant_id: UUID,
+    ) -> sqlite3.Row | None:
+        with self._connection() as connection:
+            return connection.execute(
+                """
+                SELECT ac.*
+                FROM acceptance_criteria ac
+                JOIN requirements r ON r.id = ac.requirement_id
+                JOIN projects p ON p.id = ac.project_id
+                WHERE ac.id = ? AND ac.requirement_id = ?
+                    AND ac.project_id = ? AND ac.tenant_id = ?
+                    AND r.project_id = p.id AND r.tenant_id = p.tenant_id
+                    AND p.status = 'active'
+                """,
+                (
+                    str(criterion_id), str(requirement_id),
+                    str(project_id), str(tenant_id),
+                ),
+            ).fetchone()
+
+    def update_acceptance_criterion(
+        self,
+        criterion_id: UUID,
+        requirement_id: UUID,
+        project_id: UUID,
+        tenant_id: UUID,
+        *,
+        given: str,
+        when_action: str,
+        then_result: str,
+        scenario_type: str,
+        status: str,
+        now: str,
+    ) -> sqlite3.Row | None:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE acceptance_criteria
+                SET given = ?, when_action = ?, then_result = ?,
+                    scenario_type = ?, status = ?, updated_at = ?
+                WHERE id = ? AND requirement_id = ?
+                    AND project_id = ? AND tenant_id = ?
+                    AND EXISTS (
+                        SELECT 1
+                        FROM requirements r
+                        JOIN projects p ON p.id = r.project_id
+                        WHERE r.id = acceptance_criteria.requirement_id
+                            AND r.project_id = acceptance_criteria.project_id
+                            AND r.tenant_id = acceptance_criteria.tenant_id
+                            AND r.status != 'deprecated'
+                            AND p.status = 'active'
+                    )
+                """,
+                (
+                    given.strip(), when_action.strip(), then_result.strip(),
+                    scenario_type, status, now, str(criterion_id),
+                    str(requirement_id), str(project_id), str(tenant_id),
+                ),
+            )
+            if cursor.rowcount == 0:
+                return None
+            return connection.execute(
+                """
+                SELECT * FROM acceptance_criteria
+                WHERE id = ? AND requirement_id = ?
+                    AND project_id = ? AND tenant_id = ?
+                """,
+                (
+                    str(criterion_id), str(requirement_id),
+                    str(project_id), str(tenant_id),
+                ),
             ).fetchone()
 
     @contextmanager

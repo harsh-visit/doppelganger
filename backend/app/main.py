@@ -96,6 +96,9 @@ from app.schemas import (
     RequirementResponse,
     CreateRequirementRequest,
     UpdateRequirementRequest,
+    AcceptanceCriterionResponse,
+    CreateAcceptanceCriterionRequest,
+    UpdateAcceptanceCriterionRequest,
     RegisterRequest,
     UpdateUserSettingsRequest,
     UserSettingsResponse,
@@ -735,6 +738,117 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail="Requirement not found.")
         return RequirementResponse.model_validate(dict(row))
+
+    @application.get(
+        "/api/projects/{project_id}/requirements/{requirement_id}/acceptance-criteria",
+        response_model=list[AcceptanceCriterionResponse],
+    )
+    async def list_acceptance_criteria(
+        project_id: UUID,
+        requirement_id: UUID,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+    ) -> list[AcceptanceCriterionResponse]:
+        requirement = database.get_requirement(
+            requirement_id, project_id, principal.tenant_id
+        )
+        if requirement is None:
+            raise HTTPException(status_code=404, detail="Requirement not found.")
+        rows = database.list_acceptance_criteria(
+            requirement_id, project_id, principal.tenant_id
+        )
+        return [
+            AcceptanceCriterionResponse.model_validate(dict(row))
+            for row in rows
+        ]
+
+    @application.post(
+        "/api/projects/{project_id}/requirements/{requirement_id}/acceptance-criteria",
+        response_model=AcceptanceCriterionResponse,
+        status_code=201,
+    )
+    async def create_acceptance_criterion(
+        project_id: UUID,
+        requirement_id: UUID,
+        payload: CreateAcceptanceCriterionRequest,
+        principal: Annotated[Principal, Depends(require_csrf)],
+    ) -> AcceptanceCriterionResponse:
+        try:
+            row = database.create_acceptance_criterion(
+                uuid4(), requirement_id, project_id, principal.tenant_id,
+                payload.given, payload.when_action, payload.then_result,
+                payload.scenario_type, principal.user_id,
+                datetime.now(UTC).isoformat(),
+            )
+        except LookupError as error:
+            raise HTTPException(
+                status_code=404,
+                detail="Active project and non-deprecated requirement not found.",
+            ) from error
+        return AcceptanceCriterionResponse.model_validate(dict(row))
+
+    @application.get(
+        "/api/projects/{project_id}/requirements/{requirement_id}/acceptance-criteria/{criterion_id}",
+        response_model=AcceptanceCriterionResponse,
+    )
+    async def get_acceptance_criterion(
+        project_id: UUID,
+        requirement_id: UUID,
+        criterion_id: UUID,
+        principal: Annotated[Principal, Depends(get_current_principal)],
+    ) -> AcceptanceCriterionResponse:
+        row = database.get_acceptance_criterion(
+            criterion_id, requirement_id, project_id, principal.tenant_id
+        )
+        if row is None:
+            raise HTTPException(
+                status_code=404, detail="Acceptance criterion not found."
+            )
+        return AcceptanceCriterionResponse.model_validate(dict(row))
+
+    @application.patch(
+        "/api/projects/{project_id}/requirements/{requirement_id}/acceptance-criteria/{criterion_id}",
+        response_model=AcceptanceCriterionResponse,
+    )
+    async def update_acceptance_criterion(
+        project_id: UUID,
+        requirement_id: UUID,
+        criterion_id: UUID,
+        payload: UpdateAcceptanceCriterionRequest,
+        principal: Annotated[Principal, Depends(require_csrf)],
+    ) -> AcceptanceCriterionResponse:
+        existing = database.get_acceptance_criterion(
+            criterion_id, requirement_id, project_id, principal.tenant_id
+        )
+        if existing is None:
+            raise HTTPException(
+                status_code=404, detail="Acceptance criterion not found."
+            )
+
+        changes = payload.model_dump(exclude_unset=True)
+        values = {
+            "given": changes.get("given", existing["given"]),
+            "when_action": changes.get("when_action", existing["when_action"]),
+            "then_result": changes.get("then_result", existing["then_result"]),
+            "scenario_type": changes.get(
+                "scenario_type", existing["scenario_type"]
+            ),
+            "status": changes.get("status", existing["status"]),
+        }
+        if any(value is None for value in values.values()):
+            raise HTTPException(
+                status_code=422,
+                detail="Acceptance criterion fields cannot be null.",
+            )
+
+        row = database.update_acceptance_criterion(
+            criterion_id, requirement_id, project_id, principal.tenant_id,
+            **values, now=datetime.now(UTC).isoformat(),
+        )
+        if row is None:
+            raise HTTPException(
+                status_code=404, detail="Acceptance criterion not found."
+            )
+        return AcceptanceCriterionResponse.model_validate(dict(row))
 
     @application.get("/api/conversations", response_model=list[ConversationResponse])
     async def list_conversations(

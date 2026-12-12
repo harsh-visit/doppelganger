@@ -1304,3 +1304,112 @@ def test_requirement_api_rejects_writes_to_archived_projects(tmp_path) -> None:
         json={"title": "Cannot be created"},
     )
     assert response.status_code == 404
+
+
+def test_acceptance_criteria_api_lifecycle_and_tenant_isolation(tmp_path) -> None:
+    app = create_app(make_settings(tmp_path))
+    first = authenticated_client(app)
+    second = authenticated_client(app)
+
+    project = first.post(
+        "/api/projects",
+        json={"name": "Payments", "project_key": "PAY"},
+    ).json()
+    project_id = project["id"]
+
+    requirement_response = first.post(
+        f"/api/projects/{project_id}/requirements",
+        json={"title": "Payment succeeds"},
+    )
+    assert requirement_response.status_code == 201
+    requirement_id = requirement_response.json()["id"]
+
+    base = (
+        f"/api/projects/{project_id}/requirements/"
+        f"{requirement_id}/acceptance-criteria"
+    )
+    created = first.post(
+        base,
+        json={
+            "given": "A customer has a valid payment method.",
+            "when_action": "The customer submits a payment.",
+            "then_result": "The payment is accepted.",
+            "scenario_type": "positive",
+        },
+    )
+    assert created.status_code == 201
+    criterion = created.json()
+    criterion_id = criterion["id"]
+    assert criterion["criterion_key"] == "PAY-REQ-0001-AC-0001"
+    assert criterion["status"] == "draft"
+
+    listed = first.get(base)
+    assert listed.status_code == 200
+    assert len(listed.json()) == 1
+
+    updated = first.patch(
+        f"{base}/{criterion_id}",
+        json={
+            "scenario_type": "boundary",
+            "status": "approved",
+            "then_result": "The payment is accepted and a receipt is generated.",
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["scenario_type"] == "boundary"
+    assert updated.json()["status"] == "approved"
+
+    assert first.get(f"{base}/{criterion_id}").status_code == 200
+    assert second.get(base).status_code == 404
+    assert second.get(f"{base}/{criterion_id}").status_code == 404
+
+    invalid_type = first.post(
+        base,
+        json={
+            "given": "A customer exists.",
+            "when_action": "A payment is submitted.",
+            "then_result": "The result is recorded.",
+            "scenario_type": "unexpected",
+        },
+    )
+    assert invalid_type.status_code == 422
+
+    blank_given = first.post(
+        base,
+        json={
+            "given": "   ",
+            "when_action": "A payment is submitted.",
+            "then_result": "The result is recorded.",
+        },
+    )
+    assert blank_given.status_code == 422
+
+
+def test_acceptance_criteria_api_rejects_deprecated_requirement(tmp_path) -> None:
+    client = authenticated_client(create_app(make_settings(tmp_path)))
+    project = client.post(
+        "/api/projects",
+        json={"name": "Payments", "project_key": "PAY"},
+    ).json()
+    project_id = project["id"]
+    requirement = client.post(
+        f"/api/projects/{project_id}/requirements",
+        json={"title": "Old requirement"},
+    ).json()
+    requirement_id = requirement["id"]
+
+    deprecated = client.patch(
+        f"/api/projects/{project_id}/requirements/{requirement_id}",
+        json={"status": "deprecated"},
+    )
+    assert deprecated.status_code == 200
+
+    response = client.post(
+        f"/api/projects/{project_id}/requirements/{requirement_id}/acceptance-criteria",
+        json={
+            "given": "A customer exists.",
+            "when_action": "A payment is submitted.",
+            "then_result": "The payment is processed.",
+        },
+    )
+    assert response.status_code == 404

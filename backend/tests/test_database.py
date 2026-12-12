@@ -126,7 +126,7 @@ def test_migration_preserves_existing_conversations_and_is_idempotent(tmp_path) 
     database.initialize()
 
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
         assert connection.execute(
             "SELECT title FROM conversations WHERE id = ?",
             (conversation_id,),
@@ -152,7 +152,7 @@ def test_migration_preserves_existing_conversations_and_is_idempotent(tmp_path) 
 def test_migration_rejects_a_database_from_a_newer_schema_version(tmp_path) -> None:
     database = make_database(tmp_path)
     with database._connection() as connection:
-        connection.execute("PRAGMA user_version = 7")
+        connection.execute("PRAGMA user_version = 8")
 
     with pytest.raises(RuntimeError, match="newer than supported"):
         database.initialize()
@@ -215,7 +215,7 @@ def test_version_one_migration_adds_reconciliation_state(tmp_path) -> None:
     database.initialize()
 
     with database._connection() as migrated:
-        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert migrated.execute("PRAGMA user_version").fetchone()[0] == 7
         terminal = migrated.execute(
             "SELECT lifecycle_state, outcome FROM chat_requests WHERE request_id = ?",
             (terminal_id,),
@@ -597,4 +597,81 @@ def test_requirement_creation_rejects_archived_project(tmp_path) -> None:
         database.create_requirement(
             uuid4(), project, tenant, "Cannot create", "", "medium",
             "manual", user, now,
+        )
+
+
+def test_acceptance_criteria_persistence_and_scoping(tmp_path) -> None:
+    database = make_database(tmp_path)
+    now = _STARTED_AT.isoformat()
+    user, tenant = uuid4(), uuid4()
+    other_user, other_tenant = uuid4(), uuid4()
+    database.create_user(user, tenant, "criteria@test.test", "hash", now)
+    database.create_user(other_user, other_tenant, "other-criteria@test.test", "hash", now)
+    project = uuid4()
+    database.create_project(project, tenant, "Payments", "PAY", "", user, now)
+    requirement = database.create_requirement(
+        uuid4(), project, tenant, "Payment processing", "",
+        "high", "manual", user, now,
+    )
+    requirement_id = UUID(requirement["id"])
+
+    first = database.create_acceptance_criterion(
+        uuid4(), requirement_id, project, tenant,
+        "A customer has a valid payment method.",
+        "The customer submits a payment.",
+        "The payment is accepted and a confirmation is returned.",
+        "positive", user, now,
+    )
+    second = database.create_acceptance_criterion(
+        uuid4(), requirement_id, project, tenant,
+        "A customer has an expired payment method.",
+        "The customer submits a payment.",
+        "The payment is declined with a clear error.",
+        "negative", user, now,
+    )
+
+    assert first["criterion_key"] == "PAY-REQ-0001-AC-0001"
+    assert second["criterion_key"] == "PAY-REQ-0001-AC-0002"
+    assert len(database.list_acceptance_criteria(requirement_id, project, tenant)) == 2
+    assert database.list_acceptance_criteria(
+        requirement_id, project, other_tenant
+    ) == []
+    assert database.get_acceptance_criterion(
+        UUID(first["id"]), requirement_id, project, other_tenant
+    ) is None
+
+    updated = database.update_acceptance_criterion(
+        UUID(first["id"]), requirement_id, project, tenant,
+        given="A customer has a verified payment method.",
+        when_action="The customer confirms the payment.",
+        then_result="The payment is accepted.",
+        scenario_type="boundary", status="approved",
+        now="2026-01-02T00:00:00+00:00",
+    )
+    assert updated["scenario_type"] == "boundary"
+    assert updated["status"] == "approved"
+    assert updated["criterion_key"] == "PAY-REQ-0001-AC-0001"
+
+
+def test_acceptance_criteria_reject_deprecated_requirement(tmp_path) -> None:
+    database = make_database(tmp_path)
+    now = _STARTED_AT.isoformat()
+    user, tenant, project = uuid4(), uuid4(), uuid4()
+    database.create_user(user, tenant, "deprecated-criteria@test.test", "hash", now)
+    database.create_project(project, tenant, "Payments", "PAY", "", user, now)
+    requirement = database.create_requirement(
+        uuid4(), project, tenant, "Old requirement", "",
+        "medium", "manual", user, now,
+    )
+    requirement_id = UUID(requirement["id"])
+    database.update_requirement(
+        requirement_id, project, tenant,
+        title="Old requirement", description="", priority="medium",
+        status="deprecated", source="manual", now=now,
+    )
+    with pytest.raises(LookupError, match="non-deprecated"):
+        database.create_acceptance_criterion(
+            uuid4(), requirement_id, project, tenant,
+            "A condition exists.", "An action occurs.", "A result follows.",
+            "positive", user, now,
         )
