@@ -18,6 +18,7 @@ import {
   X,
   MessageSquare,
   Plus,
+  Search,
   Sparkles,
   Trash2,
   UserRound
@@ -129,9 +130,18 @@ export default function App() {
   const [appInstalled, setAppInstalled] = useState(false);
   const [iosInstallHelp, setIosInstallHelp] = useState(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
+  const [mobileHistoryQuery, setMobileHistoryQuery] = useState("");
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
 
   const readyModels = useMemo(() => models.filter((model) => model.configured), [models]);
+  const filteredMobileConversations = useMemo(() => {
+    const query = mobileHistoryQuery.trim().toLocaleLowerCase();
+    if (!query) return conversations;
+    return conversations.filter((conversation) =>
+      conversation.title.toLocaleLowerCase().includes(query),
+    );
+  }, [conversations, mobileHistoryQuery]);
   const sending = activeConversation
     ? sendingConversationIds.has(activeConversation.id)
     : creatingConversation;
@@ -528,6 +538,37 @@ export default function App() {
     const list = document.querySelector(".message-list");
     if (list) list.scrollTo({ top: list.scrollHeight, behavior: "smooth" });
   }, [messages.length, sending, activeConversation?.id]);
+
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const updateViewport = () => {
+      document.documentElement.style.setProperty(
+        "--mobile-viewport-height", `${viewport.height}px`,
+      );
+      document.documentElement.style.setProperty(
+        "--mobile-viewport-offset", `${viewport.offsetTop}px`,
+      );
+    };
+    updateViewport();
+    viewport.addEventListener("resize", updateViewport);
+    viewport.addEventListener("scroll", updateViewport);
+    return () => {
+      viewport.removeEventListener("resize", updateViewport);
+      viewport.removeEventListener("scroll", updateViewport);
+      document.documentElement.style.removeProperty("--mobile-viewport-height");
+      document.documentElement.style.removeProperty("--mobile-viewport-offset");
+    };
+  }, []);
+
+  useEffect(() => {
+    const textarea = composerInputRef.current;
+    if (!textarea) return;
+    textarea.style.height = "0px";
+    const nextHeight = Math.min(textarea.scrollHeight, 156);
+    textarea.style.height = `${Math.max(44, nextHeight)}px`;
+    textarea.style.overflowY = textarea.scrollHeight > 156 ? "auto" : "hidden";
+  }, [draft]);
 
   if (!authReady) {
     return (
@@ -951,6 +992,7 @@ export default function App() {
         </button>
 
         <textarea
+          ref={composerInputRef}
           aria-label="Message"
           placeholder={readyModels.length ? "Message Doppelgänger..." : "Chat is temporarily unavailable..."}
           value={draft}
@@ -1062,8 +1104,27 @@ export default function App() {
             >
               <Plus size={17} /> New conversation
             </button>
+            <label className="mobile-history-search">
+              <Search size={17} aria-hidden="true" />
+              <input
+                type="search"
+                aria-label="Search conversations"
+                placeholder="Search conversations..."
+                value={mobileHistoryQuery}
+                onChange={(event) => setMobileHistoryQuery(event.target.value)}
+              />
+              {mobileHistoryQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear conversation search"
+                  onClick={() => setMobileHistoryQuery("")}
+                >
+                  <X size={16} />
+                </button>
+              )}
+            </label>
             <div className="mobile-sheet-list">
-              {conversations.map((conversation) => (
+              {filteredMobileConversations.map((conversation) => (
                 <button
                   type="button"
                   key={conversation.id}
@@ -1079,6 +1140,9 @@ export default function App() {
               ))}
               {!conversations.length && (
                 <p className="mobile-sheet-empty">Your conversations will appear here.</p>
+              )}
+              {conversations.length > 0 && !filteredMobileConversations.length && (
+                <p className="mobile-sheet-empty">No conversations match your search.</p>
               )}
             </div>
             <button

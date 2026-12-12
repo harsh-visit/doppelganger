@@ -3410,3 +3410,109 @@ body {
     scroll-behavior: auto;
   }
 }
+
+/* Everyday AI mobile interaction improvements */
+@media (max-width: 700px) {
+  .app-shell {
+    position: fixed;
+    top: var(--mobile-viewport-offset, 0px);
+    right: 0;
+    left: 0;
+    width: 100%;
+    height: var(--mobile-viewport-height, 100dvh);
+    min-height: 0;
+    max-height: var(--mobile-viewport-height, 100dvh);
+  }
+
+  .composer-main-row textarea {
+    height: 44px;
+    min-height: 44px;
+    max-height: 156px;
+    overflow-y: hidden;
+    resize: none;
+    line-height: 1.5;
+    overscroll-behavior: contain;
+  }
+
+  .mobile-history-search {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 0 0 auto;
+    min-height: 46px;
+    margin-top: 12px;
+    padding: 0 12px;
+    color: #8fa7c0;
+    background: #0b1726;
+    border: 1px solid rgba(126, 166, 210, .2);
+    border-radius: 12px;
+  }
+
+  .mobile-history-search:focus-within {
+    border-color: rgba(94, 207, 222, .65);
+    box-shadow: 0 0 0 3px rgba(94, 207, 222, .08);
+  }
+
+  .mobile-history-search input {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    height: 42px;
+    padding: 0;
+    color: #e7edf7;
+    background: transparent;
+    border: 0;
+    outline: none;
+    font: inherit;
+    font-size: 14px;
+  }
+
+  .mobile-history-search input::placeholder {
+    color: #71849b;
+  }
+
+  .mobile-history-search input::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  .mobile-history-search button {
+    display: grid;
+    width: 30px;
+    height: 30px;
+    flex: 0 0 30px;
+    place-items: center;
+    color: #a9bbce;
+    background: #1b2a3e;
+    border: 0;
+    border-radius: 8px;
+  }
+
+  .mobile-sheet-list {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .mobile-sheet-conversation {
+    min-height: 48px;
+    touch-action: manipulation;
+  }
+
+  .mobile-nav-item {
+    min-height: 48px;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .composer-main-row .composer-tool-button,
+  .composer-main-row .send-button {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-history-search,
+  .mobile-history-search input {
+    transition: none;
+  }
+}
